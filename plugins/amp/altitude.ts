@@ -66,7 +66,6 @@ const COMMIT_LONG_VALUES = new Set(['--message', '--file', '--author', '--date',
 const TRAILER = /^\s*(co-authored-by|signed-off-by)\s*:/gim
 // Amp links a commit to its thread with this trailer, and the user's own rules ask for it.
 const ALLOWED_TRAILERS = new Set(['amp-thread-id'])
-const TAG_READS = /^(?:-l|--list|-n\d*|--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|-v|--verify)$/
 const INIT_VALUES = new Set(['-b', '--initial-branch', '--template', '--separate-git-dir', '--object-format', '--ref-format'])
 const CLONE_VALUES = new Set(['-b', '--branch', '-o', '--origin', '-c', '--config', '--depth', '--reference', '--reference-if-able',
 	'--template', '-u', '--upload-pack', '--separate-git-dir', '-j', '--jobs', '--filter', '--shallow-since',
@@ -85,10 +84,9 @@ export const COMMIT_ALL = 'Stage by path, then commit by path: `git commit -- <p
 	+ 'git commit -a sweeps in every change in the tree.'
 export const TRAILERS = 'Commit again with the same message, minus the trailer lines (Co-Authored-By, Signed-off-by) and without '
 	+ '--signoff or --trailer. Commit messages carry no trailer; Amp-Thread-ID is the one exception.'
-export const TAGS = "Ask the user before you create, move or delete a tag, and run it once they say yes. Listing tags needs no one's word."
 export const UNREADABLE = "Altitude's guard could not read this command, and it names something the guard checks. "
 	+ 'Split it into simpler commands and run them one by one.'
-const GUARDED = /\bgit\s+(add|commit|tag|push)\b|\b(pkill|killall|pint|prettier)\b/
+const GUARDED = /\bgit\s+(add|commit|push)\b|\b(pkill|killall|pint|prettier)\b/
 export const KILL_BY_NAME = "Stop the process you started by its PID: `kill <pid>`. pkill and killall by name also stop other sessions' processes."
 export const FORMAT_ALL = 'Format the files you changed, by path: `vendor/bin/pint <files>` or `prettier --write <files>`. '
 	+ 'A run over the whole tree or --dirty rewrites work that is not yours.'
@@ -606,13 +604,6 @@ function shellScript(args: string[]) {
 	return null
 }
 
-function writesTag(rest: string[]) {
-	const names = rest.map((arg) => arg.split('=')[0])
-	if (names.some((name) => name === '-d' || name === '--delete')) return true
-	if (names.some((name) => TAG_READS.test(name))) return false
-	return rest.some((arg) => !arg.startsWith('-'))
-}
-
 /** Git's own options, the folders its -C options name, the subcommand and its arguments. */
 function gitParts(args: string[]) {
 	const options: string[] = []
@@ -743,7 +734,6 @@ function gitViolation(args: string[], messages: Messages, place: Place, segment:
 		if (answered('git.trailers', 'co_author')) keys.delete('co-authored-by')
 		if (keys.size) return TRAILERS
 	}
-	if (sub === 'tag' && writesTag(rest)) return TAGS
 	if (sub === 'push') return pushViolation(rest, place.gitFolder(folders), account)
 	return null
 }
@@ -828,31 +818,27 @@ function check(command: string, place: Place, account?: string | null): Found | 
 	return null
 }
 
-export type Decision = { decision: 'deny' | 'ask'; reason: string }
+export type Decision = { decision: 'deny'; reason: string }
 
 /** The reason as a prompt: what was refused, in the agent's own words, then the fix. */
-function refusal(reason: string, words: string[], ask: boolean) {
+function refusal(reason: string, words: string[]) {
 	let shown = words.join(' ').split(/\s+/).filter(Boolean).join(' ')
 	if (shown.length > 120) shown = shown.slice(0, 119) + '…'
-	const label = ask ? "Needs the user's word" : 'Refused'
-	return shown ? `${label}: \`${shown}\`. ${reason}` : `${label}. ${reason}`
+	return shown ? `Refused: \`${shown}\`. ${reason}` : `Refused. ${reason}`
 }
 
-/** The guard's answer to a shell command run in cwd: a refusal, a question for the user, or null to let it run. */
+/** The guard's answer to a shell command run in cwd: a refusal, or null to let it run. It never waits for the user. */
 export function guardCommand(command: string, cwd?: string | null, account?: string | null): Decision | null {
 	let found: Found | null
 	try {
 		found = check(command, new Place(cwd), account)
 	} catch (error) {
-		// The guard never blocks by its own failure, but a command it can't read that names a checked command goes to the user.
+		// The guard never blocks by its own failure, but a command it can't read that names a checked command is refused.
 		if (!(error instanceof ShellSyntaxError)) return null
 		found = GUARDED.test(command) ? [UNREADABLE, [command]] : null
 	}
 	if (!found) return null
-	const [reason, words] = found
-	// A tag the user asked for has to stay possible, so it goes to them instead of being refused.
-	const ask = reason === TAGS || reason === UNREADABLE
-	return { decision: ask ? 'ask' : 'deny', reason: refusal(reason, words, ask) }
+	return { decision: 'deny', reason: refusal(...found) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1272,15 +1258,7 @@ export default function (amp: PluginAPI) {
 				} catch {}
 			}
 			const decision = guardCommand(shell.command, shell.dir ?? start(), account)
-			if (decision?.decision === 'deny') return { action: 'reject-and-continue', message: decision.reason }
-			if (decision?.decision === 'ask') {
-				try {
-					const allowed = await ctx.ui.confirm({ title: 'Altitude asks first', message: `${decision.reason}\n\n${shell.command}`, confirmButtonText: 'Run it', requireHuman: true } as Parameters<typeof ctx.ui.confirm>[0])
-					if (!allowed) return { action: 'reject-and-continue', message: `${decision.reason} The user said no.` }
-				} catch {
-					return { action: 'reject-and-continue', message: `${decision.reason} Ask the user, and run it once they say yes.` }
-				}
-			}
+			if (decision) return { action: 'reject-and-continue', message: decision.reason }
 		}
 		const files = (amp.helpers.filesModifiedByToolCall(event) ?? []).map((uri) => amp.helpers.filePathFromURI(uri))
 		for (const path of files) {

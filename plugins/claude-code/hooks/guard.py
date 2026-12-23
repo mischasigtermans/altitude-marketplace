@@ -21,8 +21,6 @@ COMMIT_LONG_VALUES = {'--message', '--file', '--author', '--date', '--trailer'}
 TRAILER = re.compile(r'^\s*(co-authored-by|signed-off-by)\s*:', re.I | re.M)
 # Amp links a commit to its thread with this trailer, and the user's own rules ask for it.
 ALLOWED_TRAILERS = {'amp-thread-id'}
-# Any of these makes git tag list or verify, so a name after it is a pattern or a tag to read.
-TAG_READS = re.compile(r'-l|--list|-n\d*|--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|-v|--verify')
 INIT_VALUES = {'-b', '--initial-branch', '--template', '--separate-git-dir', '--object-format', '--ref-format'}
 CLONE_VALUES = {'-b', '--branch', '-o', '--origin', '-c', '--config', '--depth', '--reference', '--reference-if-able',
                 '--template', '-u', '--upload-pack', '--separate-git-dir', '-j', '--jobs', '--filter', '--shallow-since',
@@ -40,10 +38,9 @@ COMMIT_ALL = ('Stage by path, then commit by path: `git commit -- <paths>` with 
               'git commit -a sweeps in every change in the tree.')
 TRAILERS = ('Commit again with the same message, minus the trailer lines (Co-Authored-By, Signed-off-by) and without '
             '--signoff or --trailer. Commit messages carry no trailer; Amp-Thread-ID is the one exception.')
-TAGS = "Ask the user before you create, move or delete a tag, and run it once they say yes. Listing tags needs no one's word."
 UNREADABLE = ("Altitude's guard could not read this command, and it names something the guard checks. "
               'Split it into simpler commands and run them one by one.')
-GUARDED = re.compile(r'\bgit\s+(add|commit|tag|push)\b|\b(pkill|killall|pint|prettier)\b')
+GUARDED = re.compile(r'\bgit\s+(add|commit|push)\b|\b(pkill|killall|pint|prettier)\b')
 KILL_BY_NAME = "Stop the process you started by its PID: `kill <pid>`. pkill and killall by name also stop other sessions' processes."
 FORMAT_ALL = ('Format the files you changed, by path: `vendor/bin/pint <files>` or `prettier --write <files>`. '
               'A run over the whole tree or --dirty rewrites work that is not yours.')
@@ -443,15 +440,6 @@ def shell_script(args):
     return None
 
 
-def writes_tag(rest):
-    names = [arg.split('=', 1)[0] for arg in rest]
-    if any(name in ('-d', '--delete') for name in names):
-        return True
-    if any(TAG_READS.fullmatch(name) for name in names):
-        return False
-    return any(not arg.startswith('-') for arg in rest)
-
-
 def git_parts(args):
     """Git's own options, the folders its -C options name, the subcommand and its arguments."""
     options, folders, i = [], [], 0
@@ -597,8 +585,6 @@ def git_violation(args, messages, place, segment, piped):
             keys.discard('co-authored-by')
         if keys:
             return TRAILERS
-    if sub == 'tag' and writes_tag(rest):
-        return TAGS
     if sub == 'push':
         return push_violation(rest, place.git_folder(folders))
     return None
@@ -688,12 +674,11 @@ def check(command, place):
     return None
 
 
-def refusal(reason, words, ask):
+def refusal(reason, words):
     """The reason as a prompt: what was refused, in the agent's own words, then the fix."""
     shown = ' '.join(' '.join(words).split())
     shown = shown if len(shown) <= 120 else shown[:119] + '…'
-    label = "Needs the user's word" if ask else 'Refused'
-    return f'{label}: `{shown}`. {reason}' if shown else f'{label}. {reason}'
+    return f'Refused: `{shown}`. {reason}' if shown else f'Refused. {reason}'
 
 
 def main():
@@ -702,16 +687,13 @@ def main():
     try:
         found = check(command, Place(event.get('cwd')))
     except ValueError:
-        # The hook never blocks by its own failure, but a command it can't read that names a checked command goes to the user.
+        # The hook never blocks by its own failure, but a command it can't read that names a checked command is refused.
         found = (UNREADABLE, [command]) if GUARDED.search(command) else None
     if found:
-        reason, words = found
-        # A tag the user asked for has to stay possible, so it goes to them instead of being refused.
-        ask = reason in (TAGS, UNREADABLE)
         print(json.dumps({'hookSpecificOutput': {
             'hookEventName': 'PreToolUse',
-            'permissionDecision': 'ask' if ask else 'deny',
-            'permissionDecisionReason': refusal(reason, words, ask),
+            'permissionDecision': 'deny',
+            'permissionDecisionReason': refusal(*found),
         }}))
 
 
